@@ -2,8 +2,10 @@ const CLAVE_RESPALDO_PDF_REPORTES = 'respaldo_pdf_reportes';
 window.CLAVE_SI_POR_FILA = window.CLAVE_SI_POR_FILA || 'si_por_fila';
 var CLAVE_SI_POR_FILA_LOCAL =
   typeof CLAVE_SI_POR_FILA_LOCAL !== 'undefined' ? CLAVE_SI_POR_FILA_LOCAL : window.CLAVE_SI_POR_FILA;
-const SELECTOR_CAMPOS_FORM =
-  "#formIndexacion input, #formIndexacion textarea, input[id*='fecha'], input[id*='nro'], input[id*='nombre'], input[id*='observaciones'], input[id*='codigo'], input[id*='area']";
+const SELECTOR_CAMPOS_FORM = '#formIndexacion input, #formIndexacion textarea, #formIndexacion select';
+const borradoresPdf = new WeakMap();
+let escrituraCola = Promise.resolve();
+let versionCola = 0;
 const MAX_PDF_BYTES_ESTADO = 8 * 1024 * 1024;
 const st = window.IndexamientoStorage || null;
 const ROLES_PERMITIDOS_IDX = new Set(['administrador', 'usuario', 'lector']);
@@ -17,7 +19,9 @@ const estadoIdx = {
   contadorSiActual: 0,
   tokenCargaVisor: 0,
   timerSyncEstadoServidor: null,
-  sincronizandoEstadoServidor: false,
+  guardandoCola: false,
+  indexando: false,
+  get sincronizandoEstadoServidor() { return this.guardandoCola || this.indexando; },
   almacenMemoria: new Map(),
   retirados: new Set(),
   indexados: new Set(),
@@ -199,11 +203,28 @@ function recolectarBorradorFormularioActual() {
   return b;
 }
 
+function cambiarFormularioPdf(anterior, siguiente) {
+  if (anterior === siguiente) return;
+  if (anterior) borradoresPdf.set(anterior, recolectarBorradorFormularioActual());
+  limpiarBorradorFormulario();
+  const datos = siguiente && borradoresPdf.get(siguiente);
+  if (datos) aplicarBorradorPdf(datos);
+}
+
+function aplicarBorradorPdf(datos = {}) {
+  document.querySelectorAll(SELECTOR_CAMPOS_FORM).forEach((el) => {
+    if (!el.id || el.id === 'fechaProceso') return;
+    el.autocomplete = 'off';
+    el.value = Object.hasOwn(datos, el.id) ? String(datos[el.id] ?? '') : '';
+  });
+  ponerFechaActualHoy(true);
+}
+
 function vaciarCamposFormularioEstricto() {
   document.querySelectorAll(SELECTOR_CAMPOS_FORM).forEach((el) => {
     if (!el.id || el.id === 'fechaProceso') return;
     el.value = '';
-    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.defaultValue = '';
   });
   ponerFechaActualHoy(true);
 }
@@ -239,13 +260,30 @@ function construirPayloadEstadoServidor() {
     activo?.nombre && !esDocumentoBloqueadoPorIndexacion(activo.nombre)
       ? String(activo.nombre).trim()
       : cola[0]?.nombre || '';
-  return { cola, documentoActivo: activoValido, borrador: recolectarBorradorFormularioActual() };
+  const borrador = activoValido && activo?.nombre === activoValido
+    ? { ...recolectarBorradorFormularioActual(), _pdf: activoValido }
+    : {};
+  return { cola, documentoActivo: activoValido, borrador };
 }
 
-async function sincronizarEstadoConServidorAhora() {
+function ponerEnFila(tarea) {
+  clearTimeout(estadoIdx.timerSyncEstadoServidor);
+  estadoIdx.timerSyncEstadoServidor = null;
+  const version = ++versionCola;
+  estadoIdx.guardandoCola = true;
+  escrituraCola = escrituraCola.then(tarea, tarea).finally(() => {
+    if (version === versionCola) estadoIdx.guardandoCola = false;
+  });
+  return escrituraCola;
+}
+
+function sincronizarEstadoConServidorAhora() {
+  return ponerEnFila(guardarEstadoActual);
+}
+
+async function guardarEstadoActual() {
   if (!exigirSesionIdx()) return null;
   try {
-    estadoIdx.sincronizandoEstadoServidor = true;
     const resp = await fetch(construirUrlApiIdx('/api/indexamiento/estado'), {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -256,12 +294,12 @@ async function sincronizarEstadoConServidorAhora() {
     return resp.ok ? (await resp.json().catch(() => null))?.estado || null : null;
   } catch (_) {
     return null;
-  } finally {
-    estadoIdx.sincronizandoEstadoServidor = false;
   }
 }
 
 function programarSincronizacionEstadoServidor(delayMs = 450) {
+  if (estadoIdx.indexando) return;
+  estadoIdx.revisionFormulario = (estadoIdx.revisionFormulario || 0) + 1;
   clearTimeout(estadoIdx.timerSyncEstadoServidor);
   estadoIdx.timerSyncEstadoServidor = setTimeout(() => {
     estadoIdx.timerSyncEstadoServidor = null;
@@ -283,9 +321,11 @@ async function obtenerEstadoDesdeServidor() {
   }
 }
 
-async function limpiarEstadoEnServidor() {
-  clearTimeout(estadoIdx.timerSyncEstadoServidor);
-  estadoIdx.timerSyncEstadoServidor = null;
+function limpiarEstadoEnServidor() {
+  return ponerEnFila(eliminarEstadoActual);
+}
+
+async function eliminarEstadoActual() {
   try {
     return (
       await fetch(construirUrlApiIdx('/api/indexamiento/estado'), { method: 'DELETE', credentials: 'include' })
