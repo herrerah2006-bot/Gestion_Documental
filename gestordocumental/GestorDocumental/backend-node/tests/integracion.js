@@ -26,6 +26,9 @@ Object.assign(process.env, {
 });
 const { pool } = require('../config/db');
 const mail = require('../services/correo');
+// Ninguna prueba debe consultar el Drive real.
+const driveLocal = { files: {} };
+require('../services/drive').crearClienteDrive = () => driveLocal;
 const { autorizar } = require('../routes/drive.routes');
 const messages = [];
 const recipients = [];
@@ -170,6 +173,34 @@ test('Drive simulado permite PDF de la raíz y exige destino autorizado', async 
   assert.equal(await autorizar(drive, 'link'), 'doc');
   files.doc.parents = [];
   await assert.rejects(autorizar(drive, 'link'), { status: 403 });
+});
+test('Drive comprueba la subcarpeta paginada, filtra los PDF y conserva el límite de un nivel', async () => {
+  const carpeta = { id: 'sub_1', name: 'Carpeta', mimeType: 'application/vnd.google-apps.folder' };
+  const pdf = { id: 'doc', name: 'doc.pdf', mimeType: 'application/pdf' };
+  const externo = { ...carpeta, id: 'nieto' };
+  driveLocal.files.list = async ({ q, pageToken }) => {
+    assert.match(q, /trashed\s*=\s*false/);
+    if (q.startsWith("'simulada' in parents")) {
+      if (!pageToken) return { data: { files: [], nextPageToken: 'siguiente' } };
+      assert.equal(pageToken, 'siguiente');
+      return { data: { files: [carpeta] } };
+    }
+    assert.ok(q.startsWith("'sub_1' in parents"));
+    return { data: { files: [pdf, externo] } };
+  };
+  driveLocal.files.get = async ({ fileId }) => {
+    assert.equal(fileId, 'doc');
+    return { data: { ...pdf, size: 100, parents: ['sub_1'], trashed: false } };
+  };
+  assert.deepEqual((await api(op, 'GET', '/api/drive/listar')).files, [carpeta]);
+  for (const ruta of ['listar/sub_1', 'listar?folder=sub_1', 'pdfs/sub_1', 'pdfs?folder=sub_1'])
+    assert.deepEqual((await api(op, 'GET', '/api/drive/' + ruta)).files, [pdf]);
+  assert.equal(await autorizar(driveLocal, 'doc'), 'doc');
+  await api(op, 'GET', '/api/drive/listar/nieto', null, 403);
+  await api(reader, 'GET', '/api/drive/listar', null, 403);
+  await api({}, 'GET', '/api/drive/listar', null, 401);
+  driveLocal.files.list = async () => ({ data: { files: [] } });
+  await assert.rejects(autorizar(driveLocal, 'doc'), { status: 403 });
 });
 test('Aislamiento de la cola, purga en cierre y caducidad', async () => {
   const pdf = 'data:application/pdf;base64,' + Buffer.from('%PDF-1.7\n%%EOF').toString('base64');
