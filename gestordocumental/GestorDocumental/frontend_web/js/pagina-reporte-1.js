@@ -91,6 +91,7 @@
     if (!modal) return;
     modal.classList.remove('hidden');
     modal.classList.add('flex');
+    document.getElementById('btnCerrarHistorialReporte')?.focus();
   }
 
   function cerrarModalHistorialReporte() {
@@ -98,6 +99,7 @@
     if (!modal) return;
     modal.classList.add('hidden');
     modal.classList.remove('flex');
+    document.getElementById('btnHistorialReporte')?.focus();
   }
 
   document.addEventListener('DOMContentLoaded', () => {
@@ -106,6 +108,21 @@
     const btnAbrir = document.getElementById('btnHistorialReporte');
     const btnCerrar = document.getElementById('btnCerrarHistorialReporte');
     const modal = document.getElementById('modalHistorialReporte');
+
+    if (modal && btnCerrar) {
+      modal.setAttribute('role', 'dialog');
+      modal.setAttribute('aria-modal', 'true');
+      modal.setAttribute('aria-label', 'Historial de borrados');
+      btnCerrar.setAttribute('aria-label', 'Cerrar historial');
+      btnCerrar.textContent = 'Cerrar ×';
+    }
+    document.addEventListener('keydown', (e) => {
+      if (e.defaultPrevented || e.key !== 'Escape') return;
+      const abierta = document.querySelector('.reporte-modal-backdrop.flex:not(.hidden)');
+      if (!abierta) return;
+      e.preventDefault();
+      abierta.querySelector('button[id^="btnCerrar"]')?.click();
+    });
 
     if (btnAbrir) btnAbrir.addEventListener('click', abrirModalHistorialReporte);
     if (btnCerrar) btnCerrar.addEventListener('click', cerrarModalHistorialReporte);

@@ -4,9 +4,18 @@
     inset: 0;
     background-color: rgba(15, 23, 42, 0.4);
     backdrop-filter: blur(2px);
-    display: flex;
     align-items: center;
     justify-content: center;
     padding: 1rem;
     z-index: 9999;
+}
+
+/* Solo la ventana abierta recibe la clase flex. */
+.reporte-modal-backdrop.hidden {
+    display: none;
+}
+
+.reporte-modal-backdrop > div {
+    max-height: 90vh;
+    overflow-y: auto;
 }
