@@ -33,12 +33,13 @@ async function verificarClaveContraBase(s, h) {
     /^\$2[ab]\$\d\d\$[./A-Za-z0-9]{53}$/.test(h);
   return (await bcrypt.compare(valid ? s : '', valid ? h : dummy)) && valid;
 }
-function segundoFactor(user, code) {
+function segundoFactor(user, code, semilla) {
   const id = user.usuario_cedula;
   if (user.rol !== 'administrador') return null;
-  if (!Object.hasOwn(keys, id)) return ES_PRODUCCION ? false : null;
+  if (!semilla && Object.hasOwn(keys, id)) semilla = keys[id];
+  if (!semilla) return ES_PRODUCCION ? false : null;
   if (typeof code !== 'string' || !/^\d{6}$/.test(code)) return false;
-  const totp = new TOTP({ secret: keys[id] });
+  const totp = new TOTP({ secret: semilla });
   const timestamp = Date.now();
   const delta = totp.validate({ token: code, timestamp, window: 1 });
   return delta === null ? false : Math.floor(timestamp / 30000) + delta;

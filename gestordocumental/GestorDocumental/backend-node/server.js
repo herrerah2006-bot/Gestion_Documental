@@ -76,6 +76,7 @@ app.use((err, req, res, next) => {
   res.status(status).json({ status: 'error', mensaje: mensajes[status] || 'No se pudo completar la operación.' });
 });
 async function iniciar() {
+  await require('./services/alta-admin').prepararTablas();
   await purgar();
   await pool.query('SELECT actor,rol,evento,objetivo,detalle,ip FROM auditoria_seguridad LIMIT 0');
   const timer = setInterval(() => purgar().catch(() => console.error('ALERTA: limpieza pendiente')), 60000);

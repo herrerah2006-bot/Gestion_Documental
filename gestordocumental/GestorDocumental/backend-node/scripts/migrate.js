@@ -9,6 +9,7 @@ async function migrate() {
       .filter(Boolean))
       await pool.query(stmt);
   }
+  await require('../services/alta-admin').prepararTablas();
   // Nunca asignar la fecha de migración a documentos históricos.
   const [fecha] = await pool.query("SHOW COLUMNS FROM documentos WHERE Field='fecha_creacion'");
   if (!fecha.length) {

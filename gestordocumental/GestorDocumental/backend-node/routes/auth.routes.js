@@ -19,6 +19,7 @@ const {
   issue,
   cookie,
 } = require('../middleware/seguridad');
+const { buscarSecreto } = require('../services/alta-admin');
 const info = (s) => ({
   usuario: s.usuario,
   rol: s.rol,
@@ -76,7 +77,7 @@ module.exports = function () {
         !ROLES_VALIDOS.has(user.rol)
       )
         return fail();
-      const step = segundoFactor(user, req.body?.codigo);
+      const step = segundoFactor(user, req.body?.codigo, await buscarSecreto(user));
       if (step === false) return fail();
       const raw = randomToken();
       const cambio = Boolean(Number(user.debe_cambiar_clave) || !passwordOK(pw));

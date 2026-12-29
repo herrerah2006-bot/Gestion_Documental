@@ -584,7 +584,7 @@ class ModuloLogin extends BaseSistema {
       this.guardarTextoSeguro('ultimo_usuario_despedida', this.derivarUsuarioDesdeCorreo(validacionCorreo.correo));
       this.cerrarModal();
       alert(
-        `✔ Solicitud enviada para "${validacionCorreo.correo}" con rol "${nuevoRol}". Queda pendiente de aprobación.`,
+        `✔ Solicitud enviada para "${validacionCorreo.correo}" con rol "${nuevoRol}". Si procede, el administrador la revisará en el panel y recibirás un enlace al aprobarse.`,
       );
     });
   }
@@ -647,6 +647,88 @@ class ModuloLogin extends BaseSistema {
     this.alternarModal(this.modalAprobar, true, this.btnConfirmarAprobar);
   }
 
+  vincularAdministrador(invitacion) {
+    this.forzarOcultarSplash('login');
+    const dlg = document.getElementById('vincularDialog');
+    const f = dlg.querySelector('form');
+    const clave = f.querySelector('#claveInvitacion');
+    const codigo = f.querySelector('#codigoInvitacion');
+    const canvas = f.querySelector('canvas');
+    const texto = f.querySelector('p');
+    const error = f.querySelector('[role=alert]');
+    const enviar = f.querySelector('[type=submit]');
+    let ticket = '';
+    let timer;
+    function borrar() {
+      clearTimeout(timer);
+      canvas.width = 1;
+      f.reset();
+      ticket = invitacion = '';
+    }
+    window.addEventListener('pagehide', borrar, { once: true });
+    dlg.onclose = () => { borrar(); location.replace('/login.html'); };
+    f.querySelector('[type=button]').onclick = () => dlg.close();
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      if (enviar.disabled) return;
+      enviar.disabled = true;
+      error.textContent = '';
+      const confirmar = Boolean(ticket);
+      const datos = confirmar ? { ticket, codigo: codigo.value.trim() } : { ticket: invitacion, clave: clave.value };
+      const r = await this.pedirApi('/api/usuarios/alta/' + (confirmar ? 'vincular' : 'abrir'), {
+        method: 'POST', body: JSON.stringify(datos),
+      });
+      if (!dlg.open) return;
+      if (!r.ok) {
+        error.textContent = r.data.mensaje || 'No hubo respuesta. Comprueba tu conexión.';
+        if (confirmar && r.status === 409) {
+          borrar();
+          canvas.hidden = true;
+          return;
+        }
+        enviar.disabled = false;
+        codigo.value = '';
+        return;
+      }
+      if (confirmar) {
+        borrar();
+        canvas.hidden = true;
+        alert('Cuenta activada. Espera el siguiente código e ingresa con tu contraseña inicial para cambiarla.');
+        dlg.close();
+        return;
+      }
+      clave.value = '';
+      clave.disabled = true;
+      clave.parentElement.hidden = true;
+      codigo.disabled = false;
+      codigo.parentElement.hidden = false;
+      invitacion = '';
+      ticket = r.data.ticket;
+      texto.textContent = 'Escanea el QR de ' + r.data.usuario + ' en tu autenticador. Vence en 5 minutos. No lo compartas.';
+      const filas = r.data.qr;
+      canvas.width = canvas.height = (filas.length + 8) * 5;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = 'white';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = 'black';
+      filas.forEach((fila, y) => {
+        for (let x = 0; x < fila.length; x++)
+          if (fila[x] === '1') ctx.fillRect((x + 4) * 5, (y + 4) * 5, 5, 5);
+      });
+      canvas.hidden = false;
+      enviar.textContent = 'Activar cuenta';
+      enviar.disabled = false;
+      codigo.focus();
+      timer = setTimeout(() => {
+        borrar();
+        enviar.disabled = true;
+        canvas.hidden = true;
+        error.textContent = 'El QR venció. Solicita otra invitación.';
+      }, 300000);
+    };
+    dlg.showModal();
+  }
+
   async iniciar() {
     const hash = location.hash.slice(1);
     const params = new URLSearchParams(hash);
@@ -654,6 +736,7 @@ class ModuloLogin extends BaseSistema {
     this.tokenAprobacionActual = params.get('aprobarToken') || '';
     const vieneDeSalir = new URLSearchParams(location.search).get('salir') === '1';
     if (hash || vieneDeSalir) history.replaceState({}, document.title, location.pathname);
+    if (params.get('altaAdmin')) return this.vincularAdministrador(params.get('altaAdmin'));
     if (activar) return this.elegirClave(activar);
     if (hash === 'cambio') return this.elegirClave();
     if (this.tokenAprobacionActual) {

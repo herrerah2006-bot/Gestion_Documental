@@ -1,16 +1,17 @@
 const express = require('express');
 const { pool, transaction } = require('../config/db');
-const { FRONTEND_URL, CORREO_ADMIN_DESTINO, ROLES_VALIDOS, ES_PRODUCCION, TOTP } = require('../config/env');
+const { FRONTEND_URL, ROLES_VALIDOS } = require('../config/env');
 const { randomToken, digest, hashearClaveParaBase, passwordOK } = require('../services/tokens');
 const { registrarAuditoria } = require('../services/auditoria');
 const { exigirSesionEnBase, exigirRol, limitar } = require('../middleware/seguridad');
+const altas = require('../services/alta-admin');
 const mail = require('../services/correo');
 const validId = (s) => typeof s === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(s);
 const validEmail = (s) => s.length <= 254 && /^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(s);
 const error = (res, mensaje = 'Datos no válidos.', status = 400) =>
   res.status(status).json({ status: 'error', mensaje });
 const admin = [exigirSesionEnBase, exigirRol(['administrador'])];
-const pending = { status: 'pending', mensaje: 'Si procede, enviaremos la solicitud al administrador.' };
+const pending = { status: 'pending', mensaje: 'Si procede, la solicitud quedará pendiente en el panel de administración.' };
 module.exports = function () {
   const router = express.Router();
   router.get('/usuarios/contador-si', exigirSesionEnBase, async (req, res) => {
@@ -50,14 +51,11 @@ module.exports = function () {
         res,
         'Usa una clave de al menos 15 caracteres, con al menos cinco diferentes, y como máximo 72 bytes.',
       );
-    if (rol === 'administrador' && ES_PRODUCCION && !Object.hasOwn(TOTP, user))
-      return error(res, 'Configura primero el segundo factor de esta cuenta.');
-    if (rol === 'administrador' && activo) {
-      const [[n]] = await pool.execute(
-        "SELECT COUNT(*) AS total FROM usuarios WHERE rol='administrador' AND activo=1 AND id<>?",
-        [edit ? id : 0],
-      );
-      if (n.total >= 3) return error(res, 'Máximo de tres administradores activos.');
+    if (!edit && rol === 'administrador') {
+      const email = String(b.correo || user + '@gestor.local').toLowerCase();
+      if (!validEmail(email) || !activo || (b.enviarCorreo && (!b.correo || email.endsWith('.local'))))
+        return error(res, 'Indica un correo válido para el administrador nuevo.');
+      return altas.iniciarAlta(req, res, user, email, pw);
     }
     const hash = pw ? await hashearClaveParaBase(pw) : null;
     let uid = id;
@@ -65,20 +63,29 @@ module.exports = function () {
       if (id === req.sesion.uid && (rol !== 'administrador' || !activo || pw))
         return error(res, 'Para tu cuenta utiliza Cambiar contraseña.');
       const updated = await transaction(async (db) => {
+        if (rol === 'administrador' && activo && !(await altas.hayCupo(db, id))) return 'lleno';
         const [[old]] = await db.execute('SELECT usuario_cedula,rol,activo FROM usuarios WHERE id=? FOR UPDATE', [
           id,
         ]);
         if (!old || old.usuario_cedula !== user) return false;
+        if (rol === 'administrador' && old.rol !== rol) return 'promocion';
+        if (rol === 'administrador' && activo && !(await altas.buscarSecreto({ id, ...old }, db)))
+          return 'sinFactor';
         await db.execute(
           'UPDATE usuarios SET rol=?,activo=?' +
             (hash ? ',contrasena=?,debe_cambiar_clave=1' : '') +
             ' WHERE id=?',
           hash ? [rol, activo, hash, id] : [rol, activo, id],
         );
-        if (hash || rol !== old.rol || activo !== old.activo)
+        if (hash || rol !== old.rol || activo !== old.activo) {
           await db.execute('DELETE FROM gd_sesiones WHERE uid=?', [id]);
+          await db.execute('DELETE FROM gd_invitaciones_admin WHERE emisor=?', [id]);
+        }
         return true;
       });
+      if (updated === 'lleno') return error(res, altas.lleno, 409);
+      if (updated === 'promocion') return error(res, 'Crea una cuenta de administrador con su propio QR.');
+      if (updated === 'sinFactor') return error(res, 'Esta cuenta anterior requiere un autenticador configurado.');
       if (!updated) return error(res, 'El identificador del propietario es permanente.');
     } else {
       const email = String(b.correo || user + '@gestor.local').toLowerCase();
@@ -92,13 +99,22 @@ module.exports = function () {
     await registrarAuditoria(req, edit ? 'USUARIO_ACTUALIZAR' : 'USUARIO_CREAR', String(uid), rol);
     res.status(edit ? 200 : 201).json({ status: 'success', id: uid, usuario_cedula: user, activo, rol });
   }
-  router.post('/usuarios', ...admin, guardar);
+  const porAdmin = (req) => req.sesion.uid;
+  const limitarAltas = limitar('alta-admin', 8, porAdmin);
+  router.post('/usuarios', ...admin, (req, res, next) =>
+    req.body?.rol === 'administrador' ? limitarAltas(req, res, next) : next(), guardar);
+  router.post('/usuarios/alta/confirmar', ...admin, limitar('confirmar-admin', 20, porAdmin), altas.confirmar);
+  router.post('/usuarios/alta/cancelar', ...admin, altas.cancelar);
+  const porTicket = (req) => String(req.body?.ticket || '').slice(0, 64);
+  router.post('/usuarios/alta/abrir', limitar('abrir-qr', 10, porTicket), altas.abrirInvitacion);
+  router.post('/usuarios/alta/vincular', limitar('vincular-qr', 10, porTicket), altas.vincular);
   router.put('/usuarios/:id', ...admin, guardar);
   router.delete('/usuarios/:id', ...admin, async (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id === req.sesion.uid)
       return error(res, 'No se puede desactivar esta cuenta.');
     await transaction(async (db) => {
+      await db.execute('DELETE FROM gd_invitaciones_admin WHERE emisor=?', [id]);
       await db.execute('UPDATE usuarios SET activo=0 WHERE id=?', [id]);
       await db.execute('DELETE FROM gd_sesiones WHERE uid=?', [id]);
     });
@@ -111,7 +127,6 @@ module.exports = function () {
       .toLowerCase();
     const rol = req.body?.rol || 'usuario';
     if (!validEmail(correo) || !['usuario', 'lector'].includes(rol)) return error(res);
-    if (!CORREO_ADMIN_DESTINO) return error(res, 'Registro por correo no configurado.', 503);
     const token = randomToken(),
       key = digest(token);
     const user =
@@ -130,23 +145,48 @@ module.exports = function () {
       if (e.code === 'ER_DUP_ENTRY') return res.json(pending);
       throw e;
     }
-    const r = await mail.enviarCorreo(
-      CORREO_ADMIN_DESTINO,
-      'Solicitud de acceso',
-      correo +
-        ' solicita el rol ' +
-        rol +
-        '. Revisa la solicitud con tu cuenta de administrador en las próximas 24 horas.\n' +
-        FRONTEND_URL +
-        '/login.html#aprobarToken=' +
-        token,
-    );
-    if (!r.ok) {
-      await pool.execute('DELETE FROM gd_invitaciones WHERE token=?', [key]);
-      return error(res, 'No se pudo notificar al administrador. Inténtalo más tarde.', 503);
-    }
     res.json(pending);
   });
+  router.get('/usuarios/solicitudes', ...admin, async (req, res) => {
+    const [rows] = await pool.query(
+      "SELECT token AS solicitudId,correo,usuario,rol FROM gd_invitaciones WHERE estado='pendiente' AND vence>UTC_TIMESTAMP() ORDER BY vence LIMIT 100",
+    );
+    res.json({ solicitudes: rows });
+  });
+  router.post('/usuarios/rechazar', ...admin, async (req, res) => {
+    const id = String(req.body?.solicitudId || '');
+    if (!/^[a-f0-9]{64}$/.test(id)) return error(res);
+    const [r] = await pool.execute("DELETE FROM gd_invitaciones WHERE token=? AND estado='pendiente'", [id]);
+    if (!r.affectedRows) return error(res, 'La solicitud ya no está pendiente.', 409);
+    await registrarAuditoria(req, 'SOLICITUD_RECHAZAR');
+    res.json({ status: 'success' });
+  });
+  router.post('/usuarios/invitar', ...admin, limitar('invitacion', 20, porAdmin), async (req, res) => {
+    const { usuario, rol } = req.body || {};
+    const correo = String(req.body?.correo || '').trim().toLowerCase();
+    if (!validId(usuario) || !validEmail(correo) || !['usuario','lector'].includes(rol))
+      return error(res, 'Revisa el nombre, el correo y el rol.');
+    const token = randomToken();
+    const key = digest(token);
+    await pool.execute('DELETE FROM gd_invitaciones WHERE correo=? AND vence<=UTC_TIMESTAMP()', [correo]);
+    const [r] = await pool.execute(
+      "INSERT INTO gd_invitaciones(token,correo,usuario,rol,estado,vence) SELECT ?,?,?,?,'aprobada',UTC_TIMESTAMP()+INTERVAL 30 MINUTE WHERE NOT EXISTS (SELECT 1 FROM usuarios WHERE correo=? OR usuario_cedula=?)",
+      [key,correo,usuario,rol,correo,usuario],
+    );
+    if (!r.affectedRows) return error(res, 'Usuario o correo en uso.', 409);
+    const enviado = await invitar(correo, usuario, token);
+    if (!enviado.ok) {
+      await pool.execute('DELETE FROM gd_invitaciones WHERE token=?', [key]);
+      return error(res, 'No se pudo enviar la invitación. Revisa Mailjet y el remitente.', 503);
+    }
+    await registrarAuditoria(req, 'INVITACION_CREAR', usuario, rol);
+    res.json({ status: 'invitado' });
+  });
+  function invitar(correo, usuario, token) {
+    return mail.enviarCorreo(correo, 'Activa tu cuenta',
+      'Tu usuario es ' + usuario + '. Elige tu contraseña antes de 30 minutos.\n' +
+      FRONTEND_URL + '/login.html#activarToken=' + token);
+  }
   router.post('/usuarios/solicitud', ...admin, async (req, res) => {
     const [[row]] = await pool.execute(
       "SELECT correo,rol,usuario AS usuarioAsignado FROM gd_invitaciones WHERE token=? AND estado='pendiente' AND vence>UTC_TIMESTAMP()",
@@ -156,7 +196,8 @@ module.exports = function () {
     res.json({ status: 'success', ...row });
   });
   router.post('/usuarios/aprobar', ...admin, async (req, res) => {
-    const key = digest(String(req.body?.token));
+    const key = req.body?.solicitudId || digest(String(req.body?.token));
+    if (typeof key !== 'string' || !/^[a-f0-9]{64}$/.test(key)) return error(res);
     const user = req.body?.usuario;
     if (!validId(user)) return error(res);
     const [[row]] = await pool.execute(
@@ -176,16 +217,7 @@ module.exports = function () {
       [next, user, key],
     );
     if (!r.affectedRows) return error(res, 'Solicitud no disponible.', 409);
-    const sent = await mail.enviarCorreo(
-      row.correo,
-      'Activa tu cuenta',
-      'Tu usuario es ' +
-        user +
-        '. Elige tu contraseña antes de 30 minutos.\n' +
-        FRONTEND_URL +
-        '/login.html#activarToken=' +
-        token,
-    );
+    const sent = await invitar(row.correo, user, token);
     if (!sent.ok) {
       await pool.execute("UPDATE gd_invitaciones SET token=?,estado='pendiente' WHERE token=?", [key, next]);
       return error(res, 'No se pudo enviar la invitación. Reintenta la aprobación.', 503);

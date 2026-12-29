@@ -21,15 +21,17 @@ Object.assign(process.env, {
   SESSION_SECRET: crypto.randomBytes(32).toString('hex'),
   ADMIN_TOTP_JSON: JSON.stringify({ [admin]: otp.secret.base32 }),
   FRONTEND_URL: 'http://localhost:3000',
-  ADMIN_EMAIL: 'admin@example.invalid',
+  ADMIN_EMAIL: '',
   DRIVE_FOLDER_ID: 'simulada',
 });
 const { pool } = require('../config/db');
 const mail = require('../services/correo');
 const { autorizar } = require('../routes/drive.routes');
 const messages = [];
+const recipients = [];
 mail.enviarCorreo = async (a, b, txt) => {
   messages.push(txt);
+  recipients.push(a);
   return { ok: true };
 };
 const app = require('../server');
@@ -70,7 +72,8 @@ before(async () => {
 });
 after(async () => {
   if (server) server.close();
-  const ids = [user, admin, lector];
+  const ids = [user, admin, lector, 'qr' + suffix, 'aux' + suffix, 'remoto' + suffix, 'invitado' + suffix];
+  await pool.query('DELETE FROM gd_autenticadores WHERE uid IN(SELECT id FROM usuarios WHERE usuario_cedula IN (?))', [ids]);
   await pool.query('DELETE FROM gd_sesiones WHERE uid IN(SELECT id FROM usuarios WHERE usuario_cedula IN (?))', [
     ids,
   ]);
@@ -114,10 +117,13 @@ test('Registro, aprobación y activación sin enviar claves', async () => {
   const body = { correo: lector + '@example.invalid', rol: 'lector' };
   const pending = await api({}, 'POST', '/api/usuarios/registro', body);
   assert(!pending.token);
-  const token = messages[0].split('#aprobarToken=')[1];
-  await api(root, 'POST', '/api/usuarios/solicitud', { token });
-  await api(root, 'POST', '/api/usuarios/aprobar', { token, usuario: lector });
-  const activation = { token: messages[1].split('#activarToken=')[1], nuevaClave: password };
+  assert.equal(messages.length, 0);
+  await api(op, 'GET', '/api/usuarios/solicitudes', null, 403);
+  const { solicitudes } = await api(root, 'GET', '/api/usuarios/solicitudes');
+  const { solicitudId } = solicitudes.find(x => x.correo === body.correo);
+  await api(root, 'POST', '/api/usuarios/aprobar', { solicitudId, usuario: lector });
+  assert.deepEqual(recipients, [body.correo]);
+  const activation = { token: messages[0].split('#activarToken=')[1], nuevaClave: password };
   await api({}, 'POST', '/api/usuarios/activar', activation);
   await api({}, 'POST', '/api/usuarios/activar', activation, 410);
   assert(!messages.join('').includes(password));
@@ -194,4 +200,105 @@ test('Aislamiento de la cola, purga en cierre y caducidad', async () => {
     [lector],
   );
   await api(reader, 'GET', '/api/auth/sesion', null, 401);
+});
+
+test('Rechazo desde el panel sin enviar correo al administrador ni al solicitante', async () => {
+  const correo = 'rechazo' + suffix + '@example.invalid';
+  const antes = messages.length;
+  await api({}, 'POST', '/api/usuarios/registro', { correo });
+  const buscar = async () => (await api(root, 'GET', '/api/usuarios/solicitudes')).solicitudes.find(x => x.correo === correo);
+  const { solicitudId } = await buscar();
+  await api(root, 'POST', '/api/usuarios/rechazar', { solicitudId });
+  assert.equal(await buscar(), undefined);
+  assert.equal(messages.length, antes);
+});
+
+test('Invitación directa y activación de usuario operativo', async () => {
+  const usuario = 'invitado' + suffix;
+  const correo = usuario + '@example.invalid';
+  await api(root, 'POST', '/api/usuarios/invitar', { usuario, rol: 'usuario', correo });
+  assert.equal(recipients.at(-1), correo);
+  const token = messages.at(-1).split('#activarToken=')[1];
+  await api({}, 'POST', '/api/usuarios/activar', { token, nuevaClave: password });
+  assert.equal((await login({}, usuario)).rol, 'usuario');
+});
+
+test('Invitación remota sin secreto por correo, enlace de un uso y QR privado', async (t) => {
+  const QR = require('qrcode-terminal/vendor/QRCode');
+  const add = t.mock.method(QR.prototype, 'addData');
+  const usuario = 'remoto' + suffix;
+  const correo = usuario + '@example.invalid';
+  const contrasena = crypto.randomBytes(24).toString('base64url');
+  const body = { usuario, correo, contrasena, rol: 'administrador', claveAdmin: password, enviarCorreo: true };
+  const out = await api(root, 'POST', '/api/usuarios', body, 202);
+  assert.equal(out.status, 'invitado');
+  assert(!out.ticket && !out.qr);
+  assert.equal(recipients.at(-1), correo);
+  const email = messages.at(-1);
+  assert(!email.includes(contrasena) && !email.includes(password) && !email.includes('otpauth:'));
+  const ticket = email.split('#altaAdmin=')[1];
+  const abrir = (clave, estado) => api({}, 'POST', '/api/usuarios/alta/abrir', { ticket, clave }, estado);
+  await abrir('', 400);
+  const alta = await abrir(contrasena, 200);
+  await abrir(contrasena, 400);
+  assert(alta.qr.length > 20);
+  const otpNueva = OTP.URI.parse(add.mock.calls.at(-1).arguments[0]);
+  assert(!email.includes(otpNueva.secret.base32));
+  const confirmar = (codigo, estado) => api({}, 'POST', '/api/usuarios/alta/vincular', { ticket: alta.ticket, codigo }, estado);
+  await confirmar('a', 422);
+  const codigo = otpNueva.generate();
+  const cuenta = await confirmar(codigo, 201);
+  await confirmar(codigo, 409);
+  await login({}, usuario, contrasena, codigo, 401);
+  assert((await login({}, usuario, contrasena, otpNueva.generate({timestamp: Date.now()+30000}))).debeCambiarClave);
+  await api(root, 'DELETE', '/api/usuarios/' + cuenta.id, null, 200);
+});
+
+test('Alta de administrador con QR, cancelación, caducidad y acceso con el nuevo factor', async (t) => {
+  const QR = require('qrcode-terminal/vendor/QRCode');
+  const add = t.mock.method(QR.prototype, 'addData');
+  const usuario = 'qr' + suffix;
+  const clave = crypto.randomBytes(24).toString('base64url');
+  const body = { usuario, contrasena: clave, rol: 'administrador', claveAdmin: password };
+  const crear = (status = 202) => api(root, 'POST', '/api/usuarios', body, status);
+  const confirmar = (ticket, codigo, status) =>
+    api(root, 'POST', '/api/usuarios/alta/confirmar', { ticket, codigo }, status);
+  const existe = async () => (await pool.execute('SELECT id FROM usuarios WHERE usuario_cedula=?', [usuario]))[0].length;
+  const otro = { cookie: '' };
+  await api(otro, 'POST', '/api/usuarios', body, 401);
+  await api(root, 'POST', '/api/usuarios', { ...body, claveAdmin: '' }, 403);
+  const primera = await crear();
+  assert.equal(await existe(), 0);
+  assert(primera.qr.length > 20 && primera.qr.every((f) => /^[01]+$/.test(f) && f.length === primera.qr.length));
+  await api(root, 'POST', '/api/usuarios/alta/cancelar', { ticket: primera.ticket }, 204);
+  await confirmar(primera.ticket, '', 409);
+  const vieja = await crear();
+  await pool.execute('UPDATE gd_altas_admin SET vence=UTC_TIMESTAMP()-INTERVAL 1 SECOND WHERE referencia=?',
+    [require('../services/tokens').digest(vieja.ticket)]);
+  await confirmar(vieja.ticket, '', 409);
+  const limitada = await crear();
+  for (let i = 0; i < 5; i++) await confirmar(limitada.ticket, 'x', i < 4 ? 422 : 409);
+  assert.equal(await existe(), 0);
+  const alta = await crear();
+  const appOtp = OTP.URI.parse(add.mock.calls.at(-1).arguments[0]);
+  assert.equal(appOtp.label, usuario);
+  assert(!JSON.stringify(alta).includes(appOtp.secret.base32));
+  const codigo = appOtp.generate();
+  await confirmar(alta.ticket, codigo, 201);
+  await confirmar(alta.ticket, codigo, 409);
+  assert.equal(await existe(), 1);
+  const [[a]] = await pool.execute(
+    'SELECT a.secreto FROM gd_autenticadores a JOIN usuarios u ON u.id=a.uid WHERE u.usuario_cedula=?', [usuario]);
+  assert(!a.secreto.includes(appOtp.secret.base32));
+  await login(otro, usuario, clave, '', 401);
+  await login(otro, usuario, clave, codigo, 401);
+  const siguiente = appOtp.generate({ timestamp: Date.now() + 30000 });
+  assert((await login(otro, usuario, clave, siguiente)).debeCambiarClave);
+  await api(otro, 'GET', '/api/usuarios', null, 403);
+  const tercero = 'aux' + suffix;
+  await pool.execute(
+    "INSERT INTO usuarios(usuario_cedula,correo,contrasena,rol,activo) VALUES (?,?,?,'administrador',1)",
+    [tercero, tercero + '@example.invalid', await hash(password)]);
+  const lleno = await api(root, 'POST', '/api/usuarios', { ...body, usuario: 'extra' + suffix }, 409);
+  assert.match(lleno.mensaje, /tres administradores/);
 });

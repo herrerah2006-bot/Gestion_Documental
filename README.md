@@ -76,7 +76,7 @@ Guarda el resultado en `SESSION_SECRET`. Usa valores diferentes para cada entorn
 
 ### Segundo factor de administradores
 
-Configura una semilla diferente de 20 bytes para cada administrador. Usa una terminal privada dentro de backend-node después de instalar las dependencias.
+Para cuentas nuevas usa el [alta por QR](ALTA_ADMINISTRADORES.md) desde la pestaña Usuarios. Los siguientes pasos corresponden al administrador inicial y a cuentas anteriores. Configura una semilla diferente de 20 bytes para cada una. Usa una terminal privada dentro de backend-node después de instalar las dependencias.
 
 ```sh
 node -e "console.log(new (require('otpauth').Secret)({size:20}).base32)"
@@ -92,13 +92,13 @@ Verifica la hora del servidor y del dispositivo. Cada código puede usarse una v
 
 ### Interfaz de Vercel
 
-Configura como raíz de Vercel `gestordocumental/GestorDocumental/frontend_web`, usa la configuración del archivo `vercel.json` y evita reemplazar el directorio de salida desde el panel. El comando `node preparar-proxy.cjs` crea `proxy-dist` con robots.txt. Las solicitudes de páginas, archivos y API pasan al servidor Node, donde se valida la sesión. No publiques el directorio completo como sitio estático.
+Vercel puede compilar desde la raíz del repositorio o desde `gestordocumental/GestorDocumental/frontend_web`. Cada ubicación tiene su propio `vercel.json` que ejecuta el mismo script para crear `proxy-dist` con robots.txt. Si cambia el servicio de Render, sincroniza los dos archivos. Las solicitudes de páginas, archivos y API pasan al servidor Node, donde se valida la sesión. No publiques el directorio completo como sitio estático.
 
 **Verifica la dirección de destino de vercel.json antes del despliegue.** Se conservó el servicio de Render indicado en el proyecto original. Debe corresponder al backend autorizado que acabas de actualizar. Si el servicio cambia, modifica el destino. Configura la protección del dominio de pruebas y comprueba que las respuestas privadas no se almacenen en caché. Para despliegues previos utiliza un backend independiente que tenga configurada la URL exacta del entorno de pruebas.
 
 ### Correo y Google Drive
 
-- El registro requiere `ADMIN_EMAIL`, `MAILJET_API_KEY`, `MAILJET_SECRET_KEY` y un remitente verificado en `MAILJET_FROM_EMAIL`. Desactiva el seguimiento de enlaces para que el proveedor no reescriba las invitaciones. El administrador dispone de 24 horas para revisar la solicitud. Tras la aprobación, el titular dispone de 30 minutos para elegir su clave.
+- Las solicitudes públicas se revisan en Usuarios → Solicitudes pendientes. No se envía un aviso al administrador ni se requiere `ADMIN_EMAIL` para registrar solicitudes. Las invitaciones al titular requieren `MAILJET_API_KEY`, `MAILJET_SECRET_KEY` y un remitente verificado en `MAILJET_FROM_EMAIL`. Desactiva el seguimiento de enlaces para que el proveedor no reescriba las invitaciones. El administrador dispone de 24 horas para revisar la solicitud. Tras la aprobación, el titular dispone de 30 minutos para elegir su clave.
 - Para Drive define `DRIVE_FOLDER_ID` y una cuenta de servicio de lectura mediante `GOOGLE_CREDENTIALS_JSON` o un archivo secreto externo al repositorio en `GOOGLE_APPLICATION_CREDENTIALS`. Comparte únicamente la raíz autorizada con esa cuenta. El alcance de las carpetas es la raíz y un nivel de subcarpetas. También se comprueba la ubicación de los destinos de accesos directos.
 - Sin esas integraciones puedes validar la aplicación local con usuarios creados desde el panel y archivos de prueba.
 

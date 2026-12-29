@@ -176,6 +176,17 @@
     <script src="js/login.js"></script>
     <script src="js/pagina-login-1.js"></script>
 
+<dialog id="vincularDialog" aria-labelledby="altaTitulo">
+  <form class="space-y-4">
+    <h2 id="altaTitulo" class="text-xl font-bold text-blue-900">Vincula tu autenticador</h2>
+    <p class="text-sm">Introduce la clave inicial recibida por separado. Ten tu teléfono a mano. El enlace es de un solo uso.</p>
+    <label class="block">Contraseña inicial<input id="claveInvitacion" class="w-full border rounded p-2" type="password" required autocomplete="off"></label>
+    <canvas hidden aria-label="QR privado de tu autenticador"></canvas>
+    <label class="block" hidden>Código del autenticador<input id="codigoInvitacion" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required disabled autocomplete="off" class="w-full border rounded p-2"></label>
+    <div role="alert" class="text-sm text-red-700"></div>
+    <div class="flex justify-between"><button type="button">Cerrar</button><button type="submit" class="bg-indigo-600 text-white p-2 rounded">Mostrar QR</button></div>
+  </form>
+</dialog>
 <dialog id="claveDialog" class="m-auto w-96 max-w-full p-6 rounded-lg shadow-xl backdrop:bg-slate-900/60">
    <form id="establecerClave" class="space-y-4">
     <h2 class="text-xl font-bold text-blue-900">Define tu contraseña</h2>

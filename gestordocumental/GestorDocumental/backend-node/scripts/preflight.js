@@ -1,5 +1,6 @@
 const { pool, usarSsl } = require('../config/db');
-const { TOTP, ES_PRODUCCION, SECURE, FRONTEND_URL } = require('../config/env');
+const { buscarSecreto } = require('../services/alta-admin');
+const { ES_PRODUCCION, SECURE, FRONTEND_URL } = require('../config/env');
 const fs = require('node:fs');
 let errors = 0;
 function check(ok, desc) {
@@ -18,6 +19,9 @@ async function main() {
     'control_tiempos',
     'gd_sesiones',
     'gd_mfa',
+    'gd_autenticadores',
+    'gd_altas_admin',
+    'gd_invitaciones_admin',
     'gd_limites',
     'gd_invitaciones',
     'gd_envios',
@@ -34,10 +38,10 @@ async function main() {
   const [fecha] = await pool.query("SHOW COLUMNS FROM documentos WHERE Field='fecha_creacion'");
   check(fecha.length === 1, 'Fecha de creación disponible para reportes');
   const [admins] = await pool.execute(
-    "SELECT usuario_cedula FROM usuarios WHERE rol='administrador' AND activo=1",
+    "SELECT id,usuario_cedula,rol FROM usuarios WHERE rol='administrador' AND activo=1",
   );
   check(
-    admins.length > 0 && admins.every((r) => Object.hasOwn(TOTP, r.usuario_cedula)),
+    admins.length > 0 && (await Promise.all(admins.map((r) => buscarSecreto(r)))).every(Boolean),
     'Segundo factor para cada administrador activo',
   );
   const [[legacy]] = await pool.query(
@@ -55,7 +59,7 @@ async function main() {
   check(fs.existsSync(__dirname + '/../../frontend_web/public/css/tailwind.css'), 'Interfaz y CSS disponibles');
   console.log(
     'Correo (configuración):',
-    ['ADMIN_EMAIL', 'MAILJET_API_KEY', 'MAILJET_SECRET_KEY'].every((k) => process.env[k])
+    ['MAILJET_FROM_EMAIL', 'MAILJET_API_KEY', 'MAILJET_SECRET_KEY'].every((k) => process.env[k])
       ? 'presente'
       : 'incompleta',
   );

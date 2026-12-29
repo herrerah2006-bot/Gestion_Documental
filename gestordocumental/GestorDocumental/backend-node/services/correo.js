@@ -2,8 +2,8 @@ const { conTimeout } = require('../config/db');
 const { MAILJET_API_KEY, MAILJET_SECRET_KEY, MAILJET_FROM_EMAIL, MAILJET_FROM_NAME } = require('../config/env');
 
 async function enviarCorreo(para, asunto, texto) {
-  if (!MAILJET_API_KEY || !MAILJET_SECRET_KEY) {
-    console.warn('⚠ [MAILJET] Faltan MAILJET_API_KEY o MAILJET_SECRET_KEY en Render.');
+  if (!MAILJET_API_KEY || !MAILJET_SECRET_KEY || !MAILJET_FROM_EMAIL) {
+    console.warn('⚠ [MAILJET] Revisa las credenciales y el remitente de Mailjet.');
     return { ok: false, motivo: 'Faltan credenciales de Mailjet' };
   }
 
@@ -29,6 +29,8 @@ async function enviarCorreo(para, asunto, texto) {
               To: [{ Email: para }],
               Subject: asunto,
               TextPart: texto,
+              TrackClicks: 'disabled',
+              TrackOpens: 'disabled',
             },
           ],
         }),

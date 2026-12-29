@@ -105,7 +105,7 @@ async function purgar() {
   await pool.query(
     'DELETE FROM gd_sesiones WHERE vence<=UTC_TIMESTAMP() OR ultimo<=UTC_TIMESTAMP()-INTERVAL 30 MINUTE',
   );
-  for (const table of ['gd_cola', 'gd_envios', 'gd_invitaciones', 'gd_limites'])
+  for (const table of ['gd_invitaciones_admin', 'gd_altas_admin', 'gd_cola', 'gd_envios', 'gd_invitaciones', 'gd_limites'])
     await pool.query('DELETE FROM ' + table + ' WHERE vence<=UTC_TIMESTAMP()');
   await pool.query('DELETE FROM gd_mfa WHERE paso<FLOOR(UNIX_TIMESTAMP()/30)-3');
 }
