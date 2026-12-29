@@ -35,6 +35,8 @@ function crearDocumentosRouter() {
         const [[s]] = await db.execute('SELECT sid FROM gd_sesiones WHERE sid=? FOR UPDATE', [sid]);
         exigir(s, 401);
         const value = cola(req.body || {}, await estado(db, sid));
+        if (!value.documentoActivo || value.borrador._pdf !== value.documentoActivo ||
+            !value.cola.some((f) => f.nombre === value.documentoActivo)) value.borrador = {};
         await db.execute(
           'INSERT INTO gd_cola (sid,datos,vence) VALUES (?,?,UTC_TIMESTAMP()+INTERVAL 30 MINUTE) ON DUPLICATE KEY UPDATE datos=VALUES(datos),vence=VALUES(vence)',
           [sid, JSON.stringify(value)],
@@ -180,7 +182,8 @@ function crearDocumentosRouter() {
       let buf = null;
       if (key) {
         if (b.documentoOrigen) {
-          const source = (await estado(db, sid)).cola.filter((f) => f.nombre === b.documentoOrigen);
+          const actual = await estado(db, sid);
+          const source = actual.cola.filter((f) => f.nombre === b.documentoOrigen);
           if (source.length === 1 && source[0].pdfDataUrl) {
             const content = Buffer.from(source[0].pdfDataUrl.split(',')[1], 'base64');
             const [[r]] = await db.execute(
@@ -188,6 +191,15 @@ function crearDocumentosRouter() {
               [sid],
             );
             if (Number(r.n) + content.length <= 24 * 1024 * 1024) buf = content;
+          }
+          // Retirar el PDF y su borrador en la misma transacción que el contrato.
+          if (source.length === 1 && actual.documentoActivo === b.documentoOrigen) {
+            const pos = actual.cola.indexOf(source[0]);
+            actual.cola.splice(pos, 1);
+            actual.documentoActivo = actual.cola[Math.min(pos, actual.cola.length - 1)]?.nombre || '';
+            actual.borrador = {};
+            actual.actualizadoEn = Date.now();
+            await db.execute('UPDATE gd_cola SET datos=? WHERE sid=?', [JSON.stringify(actual), sid]);
           }
         }
         await db.execute(

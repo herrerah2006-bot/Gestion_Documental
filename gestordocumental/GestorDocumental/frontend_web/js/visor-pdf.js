@@ -74,6 +74,8 @@ function actualizarListaDocumentos() {
     link.textContent = `📄 ${doc.nombre}`;
     link.addEventListener('click', async (e) => {
       e.preventDefault();
+      if (estadoIdx.indexando) return;
+      cambiarFormularioPdf(obtenerDocumentoActivoEnPantalla(), doc);
       siguienteTokenCarga();
       window.iniciarCargaDocumento?.(doc.nombre);
       estadoIdx.indiceDocumentoActivo = i;
@@ -100,12 +102,14 @@ function actualizarListaDocumentos() {
 }
 
 async function borrarTodaLaColaDocumentos() {
+  if (estadoIdx.indexando) return;
   if (!estadoIdx.listaDeArchivos.length) return alert('No hay documentos en la cola para borrar.');
   if (!confirm(`¿Borrar todos los documentos de la cola (${estadoIdx.listaDeArchivos.length})?`)) return;
   estadoIdx.listaDeArchivos.forEach((d) => {
     marcarDocumentoComoRetirado(d?.nombre);
     revocarUrlSiEsBlob(d?.url);
   });
+  limpiarBorradorFormulario();
   estadoIdx.listaDeArchivos = window.listaDeArchivos = [];
   estadoIdx.indiceDocumentoActivo = 0;
   const u = obtenerClaveUsuarioSiActual();
@@ -117,9 +121,11 @@ async function borrarTodaLaColaDocumentos() {
 }
 
 async function eliminarDocumentoDeCola(indice) {
+  if (estadoIdx.indexando) return;
   if (indice < 0 || indice >= estadoIdx.listaDeArchivos.length) return;
   const [doc] = estadoIdx.listaDeArchivos.splice(indice, 1);
   const eraActivo = indice === estadoIdx.indiceDocumentoActivo;
+  if (eraActivo) limpiarBorradorFormulario();
   marcarDocumentoComoRetirado(doc?.nombre);
   revocarUrlSiEsBlob(doc?.url);
   estadoIdx.listaDeArchivos = window.listaDeArchivos = filtrarDocumentosNoRetirados(estadoIdx.listaDeArchivos);
@@ -209,6 +215,14 @@ async function mostrarEnVisor(doc) {
 }
 
 async function agregarArchivosALaCola(items, mapearItem) {
+  if (estadoIdx.indexando) return;
+  const nombres = new Set(estadoIdx.listaDeArchivos.map((doc) => normNombre(doc.nombre)));
+  for (const item of items) {
+    const nombre = normNombre(item.name || item.nombre);
+    if (nombres.has(nombre)) return alert('Ya hay un PDF con ese nombre. Renómbralo antes de importarlo.');
+    nombres.add(nombre);
+  }
+  const anterior = obtenerDocumentoActivoEnPantalla();
   const token = siguienteTokenCarga();
   const u = obtenerClaveUsuarioSiActual();
   const total = Array.isArray(items) ? items.length : 0;
@@ -239,6 +253,7 @@ async function agregarArchivosALaCola(items, mapearItem) {
       return;
     }
     estadoIdx.listaDeArchivos = window.listaDeArchivos = filtrarDocumentosNoRetirados(estadoIdx.listaDeArchivos);
+    cambiarFormularioPdf(anterior, ultimo);
     st?.guardarListaArchivosSegura?.(estadoIdx.listaDeArchivos, u);
     actualizarListaDocumentos();
     await sincronizarEstadoConServidorAhora();
@@ -253,7 +268,13 @@ async function cargarCuartoDeUsuario(usuarioClave = obtenerClaveUsuarioSiActual(
   inicializarAvatarInteractivo();
   configurarControlesColaDocumentos();
   window.procesarEventosBorradoReportes?.();
+  if (estadoIdx.indexando || estadoIdx.timerSyncEstadoServidor || estadoIdx.sincronizandoEstadoServidor) return;
+  const revision = estadoIdx.revisionFormulario;
+  const version = versionCola;
+  const token = estadoIdx.tokenCargaVisor;
   const estadoSrv = await obtenerEstadoDesdeServidor();
+  if (!estadoSrv || estadoIdx.indexando || version !== versionCola ||
+      token !== estadoIdx.tokenCargaVisor || revision !== estadoIdx.revisionFormulario) return;
   const baseUrl = obtenerUrlBaseApiIdx();
   let cola = st?.obtenerListaArchivosSegura
     ? [...st.obtenerListaArchivosSegura(usuarioClave)]
@@ -289,21 +310,13 @@ async function cargarCuartoDeUsuario(usuarioClave = obtenerClaveUsuarioSiActual(
   }
   estadoIdx.listaDeArchivos = window.listaDeArchivos = filtrarDocumentosNoRetirados(cola);
   st?.guardarListaArchivosSegura?.(estadoIdx.listaDeArchivos, usuarioClave);
-  const borradorSrv = estadoSrv?.borrador && typeof estadoSrv.borrador === 'object' ? estadoSrv.borrador : {};
-  document.querySelectorAll(SELECTOR_CAMPOS_FORM).forEach((el) => {
-    if (!el.id || el.id === 'fechaProceso') return;
-    const val = Object.prototype.hasOwnProperty.call(borradorSrv, el.id)
-      ? String(borradorSrv[el.id] ?? '')
-      : st?.obtenerBorradorInput?.(el.id, usuarioClave) || '';
-    if (val !== '') el.value = val;
-  });
-  ponerFechaActualHoy(false);
-  await sincronizarContadorSiDesdeServidor(usuarioClave, { permitirBajar: false });
+  const activo = String(estadoSrv.documentoActivo || '');
+  const indice = estadoIdx.listaDeArchivos.findIndex((d) => d.nombre === activo);
+  estadoIdx.indiceDocumentoActivo = Math.max(indice, 0);
+  const propio = indice >= 0 && activo && estadoSrv.borrador?._pdf === activo;
+  aplicarBorradorPdf(propio ? estadoSrv.borrador : {});
+  sincronizarContadorSiDesdeServidor(usuarioClave).catch(() => {});
   if (estadoIdx.listaDeArchivos.length) {
-    const cand = estadoSrv?.documentoActivo || st?.obtenerDocumentoActivoEnCuarto?.(usuarioClave) || '';
-    const nom = esDocumentoBloqueadoPorIndexacion(cand) ? estadoIdx.listaDeArchivos[0].nombre : cand;
-    const i = estadoIdx.listaDeArchivos.findIndex((d) => d.nombre === nom);
-    estadoIdx.indiceDocumentoActivo = i !== -1 ? i : 0;
     actualizarListaDocumentos();
     await mostrarEnVisor(estadoIdx.listaDeArchivos[estadoIdx.indiceDocumentoActivo]);
   } else {

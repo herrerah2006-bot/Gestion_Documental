@@ -202,6 +202,50 @@ test('Drive comprueba la subcarpeta paginada, filtra los PDF y conserva el lími
   driveLocal.files.list = async () => ({ data: { files: [] } });
   await assert.rejects(autorizar(driveLocal, 'doc'), { status: 403 });
 });
+test('Descarga desde un listado vigente aunque falte parents y respeta restricciones de Drive', async () => {
+  const body = Buffer.from('%PDF-1.7\n%%EOF');
+  const f = { id: 'archivo', mimeType: 'application/pdf', size: body.length, capabilities: { canDownload: true } };
+  let lecturas = 0;
+  let existe = true;
+  driveLocal.files.list = async ({ q }) => {
+    assert.match(q, /'simulada' in parents and trashed = false/);
+    return { data: { files: existe ? [f] : [] } };
+  };
+  driveLocal.files.get = async ({ fileId, alt }) => {
+    assert.equal(fileId, f.id);
+    assert.equal(alt, 'media');
+    lecturas++;
+    return { data: require('node:stream').Readable.from([body]) };
+  };
+  const path = '/api/drive/archivo/raiz/archivo';
+  const r = await fetch(base + path, { headers: { cookie: op.cookie } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(Buffer.from(await r.arrayBuffer()), body);
+  f.capabilities.canDownload = false;
+  assert.equal((await api(op, 'GET', path, null, 403)).motivo, 'DESCARGA_RESTRINGIDA');
+  existe = false;
+  await api(op, 'GET', path, null, 403);
+  await api(op, 'GET', '/api/drive/archivo/otra/archivo', null, 403);
+  assert.equal(lecturas, 1);
+});
+test('El borrador pertenece al PDF activo y solo se elimina al confirmar la indexación', async () => {
+  const path = '/api/indexamiento/estado';
+  const cola = [{ nombre: 'uno.pdf' }, { nombre: 'dos.pdf' }];
+  const borrador = { _pdf: 'uno.pdf', fechaContrato: '2026-12-16', obsHojas: 'Ejemplo' };
+  const datos = { cola, documentoActivo: 'uno.pdf', borrador };
+  await api(op, 'PUT', path, { ...datos, documentoActivo: 'dos.pdf' });
+  assert.deepEqual((await api(op, 'GET', path)).estado.borrador, {});
+  await api(op, 'PUT', path, datos);
+  const doc = { idUnicoFila: suffix + '-cola', documentoOrigen: 'uno.pdf', nombreCliente: 'Ejemplo' };
+  await api(op, 'POST', '/api/clientes', doc, 400);
+  assert.deepEqual((await api(op, 'GET', path)).estado.borrador, borrador);
+  await api(op, 'POST', '/api/clientes', { ...doc, nroContrato: suffix + '-cola' });
+  const siguiente = (await api(op, 'GET', path)).estado;
+  assert.equal(siguiente.documentoActivo, 'dos.pdf');
+  assert.equal(siguiente.cola.length, 1);
+  assert.deepEqual(siguiente.borrador, {});
+  await api(op, 'DELETE', path);
+});
 test('Aislamiento de la cola, purga en cierre y caducidad', async () => {
   const pdf = 'data:application/pdf;base64,' + Buffer.from('%PDF-1.7\n%%EOF').toString('base64');
   const path = '/api/indexamiento/estado';

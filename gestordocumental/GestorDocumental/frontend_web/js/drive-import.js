@@ -123,7 +123,9 @@ function abrirSelectorDrive() {
                     <span id="contadorSeleccionDrive" class="text-gray-600">0 seleccionados</span>
                 </div>
                 <div id="listaItemsDrive" class="max-h-72 overflow-y-auto divide-y divide-gray-100"></div>
-                <div class="px-4 py-2.5 border-t bg-slate-50 flex justify-end gap-2">
+                <div id="avisoDescargaDrive" role="status" aria-live="polite" class="px-4 text-xs"></div>
+                <div class="px-4 py-2.5 border-t bg-slate-50 flex flex-wrap justify-end gap-2">
+                    <button id="btnProbarDrive" type="button" class="px-3 py-1.5 rounded border bg-white cursor-pointer" disabled>Comprobar descarga</button>
                     <button id="btnCancelarDrive" type="button" class="px-3 py-1.5 rounded border border-gray-300 bg-white text-gray-700 hover:bg-gray-100 cursor-pointer">
                         Cancelar
                     </button>
@@ -140,7 +142,8 @@ function abrirSelectorDrive() {
     document.getElementById('cerrarModalDrive').onclick = cerrarModalDrive;
     document.getElementById('btnCancelarDrive').onclick = cerrarModalDrive;
     document.getElementById('btnVolverCarpetaDrive').onclick = volverCarpetaDrive;
-    document.getElementById('btnConfirmarDrive').onclick = importarSeleccionModalDrive;
+    document.getElementById('btnConfirmarDrive').onclick = () => importarSeleccionModalDrive(false);
+    document.getElementById('btnProbarDrive').onclick = () => importarSeleccionModalDrive(true);
   }
 
   modal.classList.remove('hidden');
@@ -155,6 +158,7 @@ function cerrarModalDrive() {
 
 async function cargarContenidoCarpetaDrive(aliasCarpeta, nombreCarpeta) {
   carpetaActualAlias = aliasCarpeta || 'raiz';
+  document.getElementById('avisoDescargaDrive').textContent = '';
   document.getElementById('rutaCarpetaDrive').textContent = nombreCarpeta;
   document.getElementById('btnVolverCarpetaDrive').disabled = historialCarpetas.length === 0;
 
@@ -202,7 +206,7 @@ async function cargarContenidoCarpetaDrive(aliasCarpeta, nombreCarpeta) {
       check.className = 'cursor-pointer';
       check.onchange = () => {
         if (check.checked) {
-          seleccionadosModal.set(aliasItem, { ...item, alias: aliasItem });
+          seleccionadosModal.set(aliasItem, { ...item, alias: aliasItem, carpeta: folder || 'raiz' });
         } else {
           seleccionadosModal.delete(aliasItem);
         }
@@ -251,102 +255,89 @@ function volverCarpetaDrive() {
 function actualizarContadorDrive() {
   const el = document.getElementById('contadorSeleccionDrive');
   const confirmar = document.getElementById('btnConfirmarDrive');
+  const probar = document.getElementById('btnProbarDrive');
+  if (probar) probar.disabled = !seleccionadosModal.size;
   if (confirmar) confirmar.disabled = !seleccionadosModal.size;
   if (el) el.textContent = `${seleccionadosModal.size} seleccionados`;
 }
 
-async function importarSeleccionModalDrive() {
-  const seleccionados = Array.from(seleccionadosModal.values());
-  if (seleccionados.length === 0) {
-    alert('Selecciona al menos un PDF o carpeta.');
-    return;
-  }
-
+async function importarSeleccionModalDrive(soloComprobar = false) {
+  const seleccion = Array.from(seleccionadosModal.values());
+  if (!seleccion.length) return;
   const revision = consultaDrive;
-  const boton = document.getElementById('btnConfirmarDrive');
-  boton.disabled = true;
-  const listaFinalPdfs = [];
-
-  for (const item of seleccionados) {
-    if (item.mimeType === 'application/vnd.google-apps.folder') {
-      try {
-        const pdfsCarpeta = await listarPdfsEnCarpeta(item.id);
-        if (revision !== consultaDrive) return;
-        listaFinalPdfs.push(...pdfsCarpeta);
-      } catch (err) {
-        if (revision !== consultaDrive) return;
-        actualizarContadorDrive();
-        alert(avisoDrive(err.status));
+  const modal = document.getElementById('modalDrivePersonalizado');
+  const aviso = document.getElementById('avisoDescargaDrive');
+  const controles = modal.querySelectorAll('input, button:not(#cerrarModalDrive):not(#btnCancelarDrive)');
+  const base = obtenerBaseBackendDrive();
+  const vigentes = () => revision === consultaDrive;
+  const pdfs = new Map();
+  const archivos = [];
+  let bytes = 0;
+  let actual = '';
+  try {
+    controles.forEach((el) => { el.disabled = true; });
+    aviso.textContent = 'Revisando selección…';
+    for (const item of seleccion) {
+      if (item.mimeType === 'application/vnd.google-apps.folder') {
+        const items = await listarPdfsEnCarpeta(item.id);
+        if (!vigentes()) return;
+        for (const pdf of items) pdfs.set(pdf.id, { ...pdf, carpeta: item.id });
+      } else if (item.mimeType === 'application/pdf') pdfs.set(item.id, item);
+    }
+    if (!pdfs.size) {
+      aviso.textContent = 'No hay PDF en la selección.';
+      return;
+    }
+    if (pdfs.size > 80) {
+      aviso.textContent = 'Selecciona hasta 80 PDF por lote.';
+      return;
+    }
+    for (const pdf of pdfs.values()) {
+      actual = pdf.name;
+      aviso.textContent = `Descargando ${archivos.length + 1} de ${pdfs.size} · ${actual}`;
+      const ruta = encodeURIComponent(pdf.carpeta) + '/' + encodeURIComponent(pdf.id);
+      const resp = await fetchDrive(base + '/api/drive/archivo/' + ruta, {
+        headers: { Accept: 'application/pdf' }, signal: AbortSignal.timeout(45000),
+      });
+      if (!vigentes()) return;
+      if (!resp.ok) {
+        const detalle = await resp.json().catch(() => ({}));
+        throw Object.assign(new Error(), { status: resp.status, motivo: detalle.motivo });
+      }
+      const blob = await resp.blob();
+      if (!vigentes()) return;
+      if (blob.type !== 'application/pdf' || !blob.size) throw Object.assign(new Error(), { status: 415 });
+      bytes += blob.size;
+      if (bytes > 8 * 1024 * 1024) {
+        aviso.textContent = 'Divide la selección en lotes de hasta 8 MiB.';
         return;
       }
-    } else if (item.mimeType === 'application/pdf') {
-      const idReal = item.id || resolverIdDesdeAlias(item.alias);
-      if (idReal) {
-        listaFinalPdfs.push({ id: idReal, name: item.name });
-      }
+      const nombre = /\.pdf$/i.test(actual) ? actual : actual + '.pdf';
+      archivos.push(new File([blob], nombre, { type: 'application/pdf' }));
     }
-  }
-
-  actualizarContadorDrive();
-  if (listaFinalPdfs.length === 0) {
-    alert('No se encontraron archivos PDF dentro de la selección.');
-    return;
-  }
-
-  const base = obtenerBaseBackendDrive();
-  const archivosConvertidos = [];
-  let errores = 0;
-
-  if (listaFinalPdfs.length > 80) return alert('Selecciona 80 PDF o menos.');
-  cerrarModalDrive();
-  let bytes = 0;
-  let ultimoEstado;
-  const importados = [];
-  for (const pdfMeta of listaFinalPdfs) {
-    let blob;
-    try {
-      const resp = await fetchDrive(`${base}/api/drive/archivo/${encodeURIComponent(pdfMeta.id)}`, {
-        headers: { Accept: 'application/pdf' },
-      });
-      if (!resp.ok) throw Object.assign(new Error(), { status: resp.status });
-      blob = await resp.blob();
-    } catch (err) {
-      ultimoEstado = err.status;
-      errores += 1;
-      continue;
+    if (soloComprobar) {
+      aviso.textContent = `Descarga verificada para ${archivos.length} PDF. La cola sigue igual.`;
+      return;
     }
-    bytes += blob.size;
-    if (bytes > 8 * 1024 * 1024) {
-      await window.terminarCargaDocumento?.();
-      return alert('Divide la selección en lotes de hasta 8 MiB.');
-    }
-    importados.push(pdfMeta.id);
-    archivosConvertidos.push(new File([blob], pdfMeta.name, { type: 'application/pdf' }));
-    await new Promise((r) => setTimeout(r, 30));
-  }
-
-  if (archivosConvertidos.length === 0) {
-    await window.terminarCargaDocumento?.();
-    alert(avisoDrive(ultimoEstado));
-    return;
-  }
-
-  if (errores) alert(`No se importaron ${errores} PDF. ${avisoDrive(ultimoEstado)}`);
-  const inputLocal = document.getElementById('inputArchivoPdf');
-  if (inputLocal) {
+    const input = document.getElementById('inputArchivoPdf');
     const dt = new DataTransfer();
-    archivosConvertidos.forEach((f) => dt.items.add(f));
-    inputLocal.files = dt.files;
-    inputLocal.dispatchEvent(new Event('change', { bubbles: true }));
-  } else if (typeof window.importarDocumentosDesdeDrive === 'function') {
-    await window.importarDocumentosDesdeDrive(
-      archivosConvertidos.map((f, i) => ({
-        id: importados[i],
-        nombre: f.name,
-        blob: f,
-        origen: 'drive',
-      })),
-    );
+    archivos.forEach((f) => dt.items.add(f));
+    input.files = dt.files;
+    cerrarModalDrive();
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  } catch (err) {
+    if (!vigentes()) return;
+    const mensaje = err.motivo === 'DESCARGA_RESTRINGIDA'
+      ? 'Google Drive permite ver este PDF pero bloquea su descarga. Consulta al propietario.'
+      : avisoDrive(err.status);
+    aviso.textContent = (actual ? actual + ' · ' : '') + mensaje;
+  } finally {
+    // El selector se reutiliza al abrirlo. Restablecer también tras cancelar.
+    if (vigentes() || modal.classList.contains('hidden')) {
+      controles.forEach((el) => { el.disabled = false; });
+      document.getElementById('btnVolverCarpetaDrive').disabled = !historialCarpetas.length;
+      actualizarContadorDrive();
+    }
   }
 }
 

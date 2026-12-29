@@ -192,6 +192,8 @@ async function guardarMetadataEnServidor(
 
   try {
     const respuesta = await enviarJsonConConfirmacion('/api/clientes', data);
+    if (respuesta?.status !== 'success' || !extraerIdDesdeRespuestaApi(respuesta))
+      throw new Error('No se confirmó la indexación.');
     marcarEnvioConfirmado(claveDedupe);
     return {
       ok: true,
@@ -278,6 +280,10 @@ function enlazarEnvioIndexacion() {
       enCurso = true;
       lock.add(clave);
       setBloqueo(true);
+      estadoIdx.indexando = true;
+      const protegidos = ['formIndexacion', 'listaDocumentos', 'btnImportar', 'btnBorrarColaDocumentos']
+        .map((id) => document.getElementById(id)).filter((el) => el && !el.inert);
+      protegidos.forEach((el) => { el.inert = true; });
 
       try {
         const idFila = (doc.idEnvio ??= crypto.randomUUID());
@@ -332,6 +338,11 @@ function enlazarEnvioIndexacion() {
           return;
         }
 
+        // MySQL confirmó el documento. No reutilizar sus valores al avanzar.
+        borradoresPdf.delete(doc);
+        limpiarBorradorFormulario(usuarioClave);
+        vaciarCamposFormularioEstricto();
+        estadoIdx.ultimoNombreArchivo = '';
         const datosConId = {
           ...datos,
           id: resultadoGuardado.idMysql ?? datos.id ?? null,
@@ -373,9 +384,6 @@ function enlazarEnvioIndexacion() {
         );
         st?.guardarListaArchivosSegura?.(estadoIdx.listaDeArchivos, usuarioClave);
 
-        limpiarBorradorFormulario(usuarioClave);
-        vaciarCamposFormularioEstricto();
-
         if (estadoIdx.listaDeArchivos.length) {
           estadoIdx.indiceDocumentoActivo = Math.max(
             0,
@@ -396,6 +404,8 @@ function enlazarEnvioIndexacion() {
 
         guardarControlTiemposEnServidor(fechaLatam, hoy).catch(() => {});
       } finally {
+        protegidos.forEach((el) => { el.inert = false; });
+        estadoIdx.indexando = false;
         lock.delete(clave);
         enCurso = false;
         setBloqueo(false);
