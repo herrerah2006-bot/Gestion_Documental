@@ -3,8 +3,6 @@
   let cargadosActuales = 0;
   let baseColaInicial = 0;
   let pendienteAlSalir = false;
-  let modalObservado = null;
-  let obsModal = null;
   let obsCola = null;
   let rafCola = 0;
 
@@ -54,7 +52,7 @@
       pendienteAlSalir = false;
       totalEsperado = 0;
       cargadosActuales = 0;
-      requestAnimationFrame(ocultarOverlay);
+      requestAnimationFrame(() => { if (!pendienteAlSalir) ocultarOverlay(); });
     }
   }
 
@@ -95,75 +93,6 @@
     });
     obsCola.observe(contCola, { childList: true });
   }
-
-  function esElementoVisible(el) {
-    if (!el) return false;
-    const st = getComputedStyle(el);
-    if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
-    return el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0;
-  }
-
-  function activarBarraAlSalirDeVentana() {
-    if (!pendienteAlSalir) return;
-    const total = Math.max(1, totalEsperado);
-    const pctInicial = cargadosActuales > 0 ? (cargadosActuales / total) * 100 : 0;
-    actualizarBarraReal(pctInicial, `${cargadosActuales} de ${total} documentos`);
-    sincronizarProgresoPorCola();
-  }
-
-  function vigilarCierreDeModal(modal) {
-    if (obsModal) {
-      obsModal.disconnect();
-      obsModal = null;
-    }
-    if (!modal) {
-      activarBarraAlSalirDeVentana();
-      return;
-    }
-    modalObservado = modal;
-    obsModal = new MutationObserver(() => {
-      if (!document.body.contains(modalObservado) || !esElementoVisible(modalObservado)) {
-        obsModal.disconnect();
-        obsModal = null;
-        modalObservado = null;
-        activarBarraAlSalirDeVentana();
-      }
-    });
-    obsModal.observe(document.body, {
-      attributes: true,
-      attributeFilter: ['class', 'style', 'hidden'],
-      childList: true,
-      subtree: true,
-    });
-  }
-
-  function esBotonImportarSeleccionados(el) {
-    if (!el || typeof el.closest !== 'function') return null;
-    const btn = el.closest("button, [role='button'], span, a");
-    if (!btn) return null;
-    return (btn.textContent || '').trim().toLowerCase().includes('importar seleccionados') ? btn : null;
-  }
-
-  document.addEventListener(
-    'click',
-    (e) => {
-      const btn = esBotonImportarSeleccionados(e.target);
-      if (!btn) return;
-      const modal = btn.closest("[role='dialog'], .fixed, .modal") || null;
-      const marcados = modal ? modal.querySelectorAll("input[type='checkbox']:checked").length : 0;
-      baseColaInicial = Array.isArray(window.listaDeArchivos) ? window.listaDeArchivos.length : 0;
-      totalEsperado = marcados > 0 ? marcados : 1;
-      cargadosActuales = 0;
-      pendienteAlSalir = true;
-
-      armarObservadorCola();
-      vigilarCierreDeModal(modal);
-      if (!esElementoVisible(modal)) {
-        activarBarraAlSalirDeVentana();
-      }
-    },
-    true,
-  );
 
   window.addEventListener(
     'drive:documentos-importados',
