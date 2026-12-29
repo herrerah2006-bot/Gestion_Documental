@@ -19,8 +19,26 @@ async function metadata(drive, id) {
 }
 async function carpeta(drive, id) {
   if (id === root) return;
-  const f = await metadata(drive, id);
-  exigir(f.mimeType === folder && f.parents[0] === root, 403);
+  exigir(valid(id) && valid(root));
+  // Comprobar la pertenencia desde la raíz, incluso si Google omite parents
+  // al consultar los metadatos individuales de una carpeta compartida.
+  let pageToken;
+  let pages = 0;
+  do {
+    const { data } = await drive.files.list({
+      q: `'${root}' in parents and trashed = false and mimeType = '${folder}'`,
+      fields: 'nextPageToken,files(id,mimeType)',
+      pageSize: 1000,
+      pageToken,
+      supportsAllDrives: true,
+      includeItemsFromAllDrives: true,
+    }, { timeout: 12000 });
+    const dirs = data.files || [];
+    if (dirs.some((f) => f.id === id && f.mimeType === folder)) return;
+    exigir(++pages <= 10, 413);
+    pageToken = data.nextPageToken;
+  } while (pageToken);
+  exigir(false, 403);
 }
 async function autorizar(drive, id) {
   let f = await metadata(drive, id);
@@ -44,9 +62,9 @@ module.exports = function () {
     exigir(valid(root), 503);
     next();
   });
-  r.get(['/listar', '/pdfs'], async (req, res) => {
+  r.get(['/listar', '/pdfs', '/listar/:folder', '/pdfs/:folder'], async (req, res) => {
     const drive = crearClienteDrive();
-    const id = req.query.folder || root;
+    const id = req.params.folder || req.query.folder || root;
     await ejecutarConLimiteDrive(() => carpeta(drive, id));
     const list = await listarTodosLosArchivosDrive(
       drive,
@@ -55,7 +73,7 @@ module.exports = function () {
     );
     const files = [];
     for (const item of list) {
-      if (item.mimeType === pdf || (id === root && req.path === '/listar' && item.mimeType === folder))
+      if (item.mimeType === pdf || (id === root && req.path.startsWith('/listar') && item.mimeType === folder))
         files.push({ id: item.id, name: item.name, mimeType: item.mimeType });
       if (item.mimeType === shortcut && item.shortcutDetails?.targetMimeType === pdf) {
         try {
@@ -93,6 +111,14 @@ module.exports = function () {
       await registrarAuditoria(req, 'DRIVE_RECHAZO');
       throw e;
     }
+  });
+  r.use((err, req, res, next) => {
+    const status = Number(err.response?.status || err.status || err.code);
+    const phase = req.path.startsWith('/archivo/') ? 'descarga' : 'listado';
+    console.warn(JSON.stringify({ evento: 'DRIVE_ERROR', fase: phase, estado: status || 500 }));
+    if (res.headersSent || !err.response) return next(err);
+    const code = status === 429 ? 429 : [403, 404].includes(status) ? 403 : 503;
+    res.status(code).json({ status: 'error', mensaje: 'No se pudo consultar Google Drive.' });
   });
   return r;
 };
